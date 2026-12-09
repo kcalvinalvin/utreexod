@@ -1,4 +1,4 @@
-package main
+package node
 
 import (
 	"io/ioutil"
@@ -14,7 +14,7 @@ func TestCreateDefaultConfigFile(t *testing.T) {
 	if !ok {
 		t.Fatalf("Failed finding config file path")
 	}
-	sampleConfigFile := filepath.Join(filepath.Dir(path), "sample-utreexod.conf")
+	sampleConfigFile := filepath.Join(filepath.Dir(filepath.Dir(path)), "sample-utreexod.conf")
 
 	// Setup a temporary directory
 	tmpDir, err := ioutil.TempDir("", "utreexod")

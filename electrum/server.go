@@ -88,6 +88,9 @@ var rpcHandlersBeforeInit = map[string]commandHandler{
 }
 
 func handleBlockchainBlockHeader(s *ElectrumServer, cmd *btcjson.Request, conn net.Conn, closeChan <-chan struct{}) (interface{}, error) {
+	if len(cmd.Params) < 1 {
+		return nil, fmt.Errorf("missing height parameter")
+	}
 	var height int32
 	err := json.Unmarshal(cmd.Params[0], &height)
 	if err != nil {
@@ -135,6 +138,9 @@ type HeadersResponse struct {
 }
 
 func handleBlockchainBlockHeaders(s *ElectrumServer, cmd *btcjson.Request, conn net.Conn, closeChan <-chan struct{}) (interface{}, error) {
+	if len(cmd.Params) < 2 {
+		return nil, fmt.Errorf("missing startHeight or count parameter")
+	}
 	var startHeight, count int32
 	err := json.Unmarshal(cmd.Params[0], &startHeight)
 	if err != nil {
@@ -213,6 +219,9 @@ func handleBlockchainBlockHeaders(s *ElectrumServer, cmd *btcjson.Request, conn 
 }
 
 func handleEstimateFee(s *ElectrumServer, cmd *btcjson.Request, conn net.Conn, closeChan <-chan struct{}) (interface{}, error) {
+	if len(cmd.Params) < 1 {
+		return nil, fmt.Errorf("missing numBlocks parameter")
+	}
 	var numBlocks int32
 	err := json.Unmarshal(cmd.Params[0], &numBlocks)
 	if err != nil {
@@ -229,11 +238,13 @@ func handleEstimateFee(s *ElectrumServer, cmd *btcjson.Request, conn net.Conn, c
 		}
 
 		numBlocks = int32(numBlocksInt)
-		return nil, err
 	}
 
 	if numBlocks < 0 {
 		return nil, fmt.Errorf("Expected the number of blocks of %d to be non-negative", numBlocks)
+	}
+	if s.cfg.FeeEstimator == nil {
+		return -1, nil
 	}
 
 	fee, err := s.cfg.FeeEstimator.EstimateFee(uint32(numBlocks))
@@ -250,7 +261,9 @@ type HeadersSubscribeResponse struct {
 }
 
 func handleHeadersSubscribe(s *ElectrumServer, cmd *btcjson.Request, conn net.Conn, closeChan <-chan struct{}) (interface{}, error) {
+	s.subMtx.Lock()
 	s.headersSubscribers[conn] = struct{}{}
+	s.subMtx.Unlock()
 
 	bestHash := s.cfg.BlockChain.BestSnapshot().Hash
 	header, err := s.cfg.BlockChain.HeaderByHash(&bestHash)
@@ -288,6 +301,9 @@ type Balance struct {
 }
 
 func handleScriptHashGetBalance(s *ElectrumServer, cmd *btcjson.Request, conn net.Conn, closeChan <-chan struct{}) (interface{}, error) {
+	if len(cmd.Params) < 1 {
+		return nil, fmt.Errorf("missing scripthash parameter")
+	}
 	var hashStr string
 	err := json.Unmarshal(cmd.Params[0], &hashStr)
 	if err != nil {
@@ -318,6 +334,9 @@ type ScriptHashHistory struct {
 }
 
 func handleScriptHashGetHistory(s *ElectrumServer, cmd *btcjson.Request, conn net.Conn, closeChan <-chan struct{}) (interface{}, error) {
+	if len(cmd.Params) < 1 {
+		return nil, fmt.Errorf("missing scripthash parameter")
+	}
 	var hashStr string
 	err := json.Unmarshal(cmd.Params[0], &hashStr)
 	if err != nil {
@@ -357,6 +376,9 @@ func handleScriptHashGetHistory(s *ElectrumServer, cmd *btcjson.Request, conn ne
 }
 
 func handleScriptHashGetMempool(s *ElectrumServer, cmd *btcjson.Request, conn net.Conn, closeChan <-chan struct{}) (interface{}, error) {
+	if len(cmd.Params) < 1 {
+		return nil, fmt.Errorf("missing scripthash parameter")
+	}
 	var hashStr string
 	err := json.Unmarshal(cmd.Params[0], &hashStr)
 	if err != nil {
@@ -393,6 +415,9 @@ type Unspent struct {
 }
 
 func handleListUnspent(s *ElectrumServer, cmd *btcjson.Request, conn net.Conn, closeChan <-chan struct{}) (interface{}, error) {
+	if len(cmd.Params) < 1 {
+		return nil, fmt.Errorf("missing scripthash parameter")
+	}
 	var hashStr string
 	err := json.Unmarshal(cmd.Params[0], &hashStr)
 	if err != nil {
@@ -440,6 +465,9 @@ func handleListUnspent(s *ElectrumServer, cmd *btcjson.Request, conn net.Conn, c
 }
 
 func handleScriptHashSubscribe(s *ElectrumServer, cmd *btcjson.Request, conn net.Conn, closeChan <-chan struct{}) (interface{}, error) {
+	if len(cmd.Params) < 1 {
+		return nil, fmt.Errorf("missing scripthash parameter")
+	}
 	var hashStr string
 	err := json.Unmarshal(cmd.Params[0], &hashStr)
 	if err != nil {
@@ -454,28 +482,24 @@ func handleScriptHashSubscribe(s *ElectrumServer, cmd *btcjson.Request, conn net
 
 	hash := s.cfg.WatchOnlyWallet.GetScriptHash(*decodedHash)
 
+	s.subMtx.Lock()
 	scriptHashMap, found := s.scriptHashSubscribers[conn]
 	if !found {
 		scriptHashMap = make(map[chainhash.Hash]struct{})
 		scriptHashMap[*decodedHash] = struct{}{}
 		s.scriptHashSubscribers[conn] = scriptHashMap
-
-		log.Debugf("total subs for conn %s: %d. new sub for: raw hash %s, decoded hash %s, returned hash: %s\n",
-			conn.RemoteAddr().String(),
-			len(s.scriptHashSubscribers[conn]),
-			hashStr,
-			decodedHash.String(),
-			hex.EncodeToString(hash[:]))
 	} else {
 		scriptHashMap[*decodedHash] = struct{}{}
-
-		log.Debugf("total subs for conn %s: %d. new sub for: raw hash %s, decoded hash %s, returned hash: %s\n",
-			conn.RemoteAddr().String(),
-			len(scriptHashMap),
-			hashStr,
-			decodedHash.String(),
-			hex.EncodeToString(hash[:]))
 	}
+	subCount := len(scriptHashMap)
+	s.subMtx.Unlock()
+
+	log.Debugf("total subs for conn %s: %d. new sub for: raw hash %s, decoded hash %s, returned hash: %s\n",
+		conn.RemoteAddr().String(),
+		subCount,
+		hashStr,
+		decodedHash.String(),
+		hex.EncodeToString(hash[:]))
 
 	if len(hash) == 0 {
 		return nil, nil
@@ -485,11 +509,16 @@ func handleScriptHashSubscribe(s *ElectrumServer, cmd *btcjson.Request, conn net
 }
 
 func handleScriptHashUnsubscribe(s *ElectrumServer, cmd *btcjson.Request, conn net.Conn, closeChan <-chan struct{}) (interface{}, error) {
+	s.subMtx.Lock()
 	delete(s.scriptHashSubscribers, conn)
+	s.subMtx.Unlock()
 	return nil, nil
 }
 
 func handleTransactionBroadcast(s *ElectrumServer, cmd *btcjson.Request, conn net.Conn, closeChan <-chan struct{}) (interface{}, error) {
+	if len(cmd.Params) < 1 {
+		return nil, fmt.Errorf("missing rawtx parameter")
+	}
 	var hexStr string
 	err := json.Unmarshal(cmd.Params[0], &hexStr)
 	if err != nil {
@@ -600,6 +629,9 @@ func handleTransactionBroadcast(s *ElectrumServer, cmd *btcjson.Request, conn ne
 }
 
 func handleGetTransaction(s *ElectrumServer, cmd *btcjson.Request, conn net.Conn, closeChan <-chan struct{}) (interface{}, error) {
+	if len(cmd.Params) < 1 {
+		return nil, fmt.Errorf("missing txid parameter")
+	}
 	var hashStr string
 	err := json.Unmarshal(cmd.Params[0], &hashStr)
 	if err != nil {
@@ -613,8 +645,13 @@ func handleGetTransaction(s *ElectrumServer, cmd *btcjson.Request, conn net.Conn
 	}
 
 	tx := s.cfg.WatchOnlyWallet.GetTx(*decodedHash)
+	if tx == nil && s.cfg.Mempool != nil {
+		if memTx, err := s.cfg.Mempool.FetchTransaction(decodedHash); err == nil && memTx != nil {
+			tx = memTx.MsgTx()
+		}
+	}
 	if tx == nil {
-		return nil, nil
+		return nil, fmt.Errorf("transaction %s not found", hashStr)
 	}
 
 	txBuf := bytes.NewBuffer(make([]byte, 0, tx.SerializeSize()))
@@ -634,6 +671,9 @@ type GetMerkleRes struct {
 }
 
 func handleGetMerkle(s *ElectrumServer, cmd *btcjson.Request, conn net.Conn, closeChan <-chan struct{}) (interface{}, error) {
+	if len(cmd.Params) < 2 {
+		return nil, fmt.Errorf("missing txid or height parameter")
+	}
 	var hashStr string
 	err := json.Unmarshal(cmd.Params[0], &hashStr)
 	if err != nil {
@@ -686,6 +726,9 @@ type IDFromPosRes struct {
 }
 
 func handleIDFromPos(s *ElectrumServer, cmd *btcjson.Request, conn net.Conn, closeChan <-chan struct{}) (interface{}, error) {
+	if len(cmd.Params) < 3 {
+		return nil, fmt.Errorf("missing height, txPos, or merkle parameter")
+	}
 	var height, txPos int
 	var getMerkles bool
 
@@ -823,7 +866,7 @@ func handleServerFeatures(s *ElectrumServer, cmd *btcjson.Request, conn net.Conn
 		}
 		portNum, _ := strconv.Atoi(port)
 
-		if s.cfg.ListenerTLS[i] {
+		if i < len(s.cfg.ListenerTLS) && s.cfg.ListenerTLS[i] {
 			host, found := hostsMap[hostAddr]
 			if found {
 				host.SslPort = portNum
@@ -879,6 +922,15 @@ type connAndBytes struct {
 	bytes []byte
 }
 
+// electrumResponse is a JSON-RPC 2.0 compliant response that omits "result"
+// when an error is set while preserving `"result":null` for nil results.
+type electrumResponse struct {
+	Jsonrpc btcjson.RPCVersion `json:"jsonrpc"`
+	Result  json.RawMessage    `json:"result,omitempty"`
+	Error   *btcjson.RPCError  `json:"error,omitempty"`
+	ID      interface{}        `json:"id"`
+}
+
 type ElectrumServer struct {
 	started     int32
 	shutdown    int32
@@ -889,6 +941,8 @@ type ElectrumServer struct {
 	wg          sync.WaitGroup
 	writeChan   chan []connAndBytes
 
+	subMtx                sync.RWMutex
+	activeConns           map[net.Conn]struct{}
 	headersSubscribers    map[net.Conn]struct{}
 	scriptHashSubscribers map[net.Conn]map[chainhash.Hash]struct{}
 
@@ -896,31 +950,44 @@ type ElectrumServer struct {
 	scriptHashChan chan interface{}
 }
 
-func (s *ElectrumServer) writeErrorResponse(conn net.Conn, rpcError btcjson.RPCError, pid *interface{}) {
-	resp := btcjson.Response{
+func (s *ElectrumServer) enqueueWrite(items []connAndBytes) {
+	if len(items) == 0 {
+		return
+	}
+	select {
+	case s.writeChan <- items:
+	case <-s.quit:
+	}
+}
+
+func (s *ElectrumServer) writeErrorResponse(conn net.Conn, rpcError btcjson.RPCError, id interface{}) {
+	resp := electrumResponse{
 		Jsonrpc: btcjson.RpcVersion2,
 		Error:   &rpcError,
-		ID:      pid,
+		ID:      id,
 	}
-	bytes, err := json.Marshal(resp)
+	b, err := json.Marshal(resp)
 	if err != nil {
-		log.Warnf("error while marhsalling rpc invalid request. "+
+		log.Warnf("error while marshalling rpc invalid request. "+
 			"Error: %s", err)
 		return
 	}
-	bytes = append(bytes, delim)
-	s.writeChan <- []connAndBytes{{conn, bytes}}
+	b = append(b, delim)
+	s.enqueueWrite([]connAndBytes{{conn, b}})
 }
 
-func (s *ElectrumServer) handleSingleMsg(msg btcjson.Request, conn net.Conn) {
+func (s *ElectrumServer) processSingleMsg(msg btcjson.Request, conn net.Conn) electrumResponse {
 	log.Debugf("unmarshalled %v from conn %s\n", msg, conn.RemoteAddr().String())
 	handler, found := rpcHandlers[msg.Method]
 	if !found || handler == nil {
 		log.Warnf("handler not found for method %v. Sending error msg to %v",
 			msg.Method, conn.RemoteAddr().String())
-		pid := &msg.ID
-		s.writeErrorResponse(conn, *btcjson.ErrRPCMethodNotFound, pid)
-		return
+		rpcErr := *btcjson.ErrRPCMethodNotFound
+		return electrumResponse{
+			Jsonrpc: btcjson.RpcVersion2,
+			Error:   &rpcErr,
+			ID:      msg.ID,
+		}
 	}
 
 	result, err := handler(s, &msg, conn, nil)
@@ -928,13 +995,20 @@ func (s *ElectrumServer) handleSingleMsg(msg btcjson.Request, conn net.Conn) {
 		log.Warnf("Errored while handling method %s. Sending error message to %v err: %v\n",
 			msg.Method, conn.RemoteAddr().String(), err)
 
-		pid := &msg.ID
-		rpcError := btcjson.RPCError{
-			Code:    1,
-			Message: err.Error(),
+		var rpcError btcjson.RPCError
+		if existing, ok := err.(*btcjson.RPCError); ok && existing != nil {
+			rpcError = *existing
+		} else {
+			rpcError = btcjson.RPCError{
+				Code:    1,
+				Message: err.Error(),
+			}
 		}
-		s.writeErrorResponse(conn, rpcError, pid)
-		return
+		return electrumResponse{
+			Jsonrpc: btcjson.RpcVersion2,
+			Error:   &rpcError,
+			ID:      msg.ID,
+		}
 	}
 
 	marshalledResult, err := json.Marshal(result)
@@ -946,36 +1020,25 @@ func (s *ElectrumServer) handleSingleMsg(msg btcjson.Request, conn net.Conn) {
 			Message: fmt.Sprintf("%s: error: %s",
 				btcjson.ErrRPCInternal.Message, err.Error()),
 		}
-		pid := &msg.ID
-		s.writeErrorResponse(conn, rpcError, pid)
-		return
+		return electrumResponse{
+			Jsonrpc: btcjson.RpcVersion2,
+			Error:   &rpcError,
+			ID:      msg.ID,
+		}
 	}
-	pid := &msg.ID
-	resp := btcjson.Response{
+
+	return electrumResponse{
 		Jsonrpc: btcjson.RpcVersion2,
 		Result:  json.RawMessage(marshalledResult),
-		ID:      pid,
+		ID:      msg.ID,
 	}
-	bytes, err := json.Marshal(resp)
-	if err != nil {
-		log.Warnf("Errored while marshaling response for method %s. Sending error message to %v err: %v\n",
-			msg.Method, conn.RemoteAddr().String(), err)
-		rpcError := btcjson.RPCError{
-			Code: btcjson.ErrRPCInternal.Code,
-			Message: fmt.Sprintf("%s: error: %s",
-				btcjson.ErrRPCInternal.Message, err.Error()),
-		}
-		pid := &msg.ID
-		s.writeErrorResponse(conn, rpcError, pid)
-		return
-	}
-	bytes = append(bytes, delim)
-
-	log.Debugf("put %v to be written to %v\n", result, conn.RemoteAddr().String())
-	s.writeChan <- []connAndBytes{{conn, bytes}}
 }
 
 func (s *ElectrumServer) handleConnection(conn net.Conn) {
+	s.subMtx.Lock()
+	s.activeConns[conn] = struct{}{}
+	s.subMtx.Unlock()
+
 	// The timer is stopped when a new message is received and reset after it
 	// is processed.
 	idleTimer := time.AfterFunc(idleTimeout, func() {
@@ -984,12 +1047,22 @@ func (s *ElectrumServer) handleConnection(conn net.Conn) {
 		conn.Close()
 	})
 
-	defer conn.Close()
+	defer func() {
+		idleTimer.Stop()
+		s.subMtx.Lock()
+		delete(s.activeConns, conn)
+		delete(s.headersSubscribers, conn)
+		delete(s.scriptHashSubscribers, conn)
+		s.subMtx.Unlock()
+		conn.Close()
+		log.Infof("Electrum client %s closed connection", conn.RemoteAddr())
+	}()
+
 	reader := bufio.NewReader(conn)
 	for atomic.LoadInt32(&s.shutdown) == 0 {
 		line, err := reader.ReadBytes(delim)
 		if err != nil {
-			if err != io.EOF {
+			if err != io.EOF && atomic.LoadInt32(&s.shutdown) == 0 {
 				log.Warnf("error while reading message from peer. "+
 					"Error: %v", err)
 			}
@@ -998,42 +1071,72 @@ func (s *ElectrumServer) handleConnection(conn net.Conn) {
 		}
 		idleTimer.Stop()
 
-		// Attempt to unmarshal as a batched json request.
-		msgs := []btcjson.Request{}
-		err = json.Unmarshal(line, &msgs)
-		if err != nil {
-			// If that fails, attempt to  unmarshal as a single request.
-			msg := btcjson.Request{}
-			err = msg.UnmarshalJSON(line)
-			if err != nil {
-				log.Warnf("error while unmarshalling %v. Sending error message to %v. Error: %v",
-					hex.EncodeToString(line), conn.RemoteAddr().String(), err)
-				if e, ok := err.(*json.SyntaxError); ok {
-					log.Warnf("syntax error at byte offset %d", e.Offset)
-				}
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			idleTimer.Reset(idleTimeout)
+			continue
+		}
 
-				pid := &msgs[0].ID
-				s.writeErrorResponse(conn, *btcjson.ErrRPCParse, pid)
+		if trimmed[0] == '[' {
+			var msgs []btcjson.Request
+			if err := json.Unmarshal(trimmed, &msgs); err != nil {
+				log.Warnf("error while unmarshalling batch %v. Sending error message to %v. Error: %v",
+					hex.EncodeToString(line), conn.RemoteAddr().String(), err)
+				s.writeErrorResponse(conn, *btcjson.ErrRPCParse, nil)
+				idleTimer.Reset(idleTimeout)
+				continue
+			}
+			if len(msgs) == 0 {
+				s.writeErrorResponse(conn, *btcjson.ErrRPCInvalidRequest, nil)
+				idleTimer.Reset(idleTimeout)
 				continue
 			}
 
-			// If the single request unmarshal was successful, append to the
-			// msgs for processing below.
-			msgs = append(msgs, msg)
-		}
+			responses := make([]electrumResponse, 0, len(msgs))
+			for _, msg := range msgs {
+				responses = append(responses, s.processSingleMsg(msg, conn))
+			}
 
-		for _, msg := range msgs {
-			s.handleSingleMsg(msg, conn)
+			b, err := json.Marshal(responses)
+			if err != nil {
+				log.Warnf("error while marshalling batch response to %v: %v",
+					conn.RemoteAddr().String(), err)
+				s.writeErrorResponse(conn, *btcjson.ErrRPCInternal, nil)
+				idleTimer.Reset(idleTimeout)
+				continue
+			}
+			b = append(b, delim)
+			s.enqueueWrite([]connAndBytes{{conn, b}})
 			idleTimer.Reset(idleTimeout)
+			continue
 		}
+
+		msg := btcjson.Request{}
+		if err := msg.UnmarshalJSON(trimmed); err != nil {
+			log.Warnf("error while unmarshalling %v. Sending error message to %v. Error: %v",
+				hex.EncodeToString(line), conn.RemoteAddr().String(), err)
+			if e, ok := err.(*json.SyntaxError); ok {
+				log.Warnf("syntax error at byte offset %d", e.Offset)
+			}
+
+			s.writeErrorResponse(conn, *btcjson.ErrRPCParse, nil)
+			idleTimer.Reset(idleTimeout)
+			continue
+		}
+
+		resp := s.processSingleMsg(msg, conn)
+		b, err := json.Marshal(resp)
+		if err != nil {
+			log.Warnf("Errored while marshaling response for method %s. Sending error message to %v err: %v\n",
+				msg.Method, conn.RemoteAddr().String(), err)
+			s.writeErrorResponse(conn, *btcjson.ErrRPCInternal, msg.ID)
+			idleTimer.Reset(idleTimeout)
+			continue
+		}
+		b = append(b, delim)
+		s.enqueueWrite([]connAndBytes{{conn, b}})
+		idleTimer.Reset(idleTimeout)
 	}
-
-	idleTimer.Stop()
-
-	delete(s.headersSubscribers, conn)
-	delete(s.scriptHashSubscribers, conn)
-
-	log.Infof("Electrum client %s closed connection", conn.RemoteAddr())
 }
 
 func (s *ElectrumServer) writeToClient() {
@@ -1124,14 +1227,16 @@ func (s *ElectrumServer) handleBlockChainNotification(notification *blockchain.N
 		}
 		bytes = append(bytes, delim)
 
+		s.subMtx.RLock()
 		cb := make([]connAndBytes, 0, len(s.headersSubscribers))
 		for conn := range s.headersSubscribers {
 			log.Debugf("blockchain.headers.subscribe handler: put %v to be written to %v\n",
 				resp, conn.RemoteAddr().String())
 			cb = append(cb, connAndBytes{conn, bytes})
 		}
+		s.subMtx.RUnlock()
 
-		s.writeChan <- cb
+		s.enqueueWrite(cb)
 	}
 }
 
@@ -1148,7 +1253,8 @@ func (s *ElectrumServer) handleUTXOActivity() {
 				break
 			}
 
-			cb := make([]connAndBytes, 0, len(data.ScriptHash))
+			s.subMtx.RLock()
+			cb := make([]connAndBytes, 0, len(s.scriptHashSubscribers))
 			for conn, hashMap := range s.scriptHashSubscribers {
 				_, found := hashMap[data.ScriptHash]
 				if !found {
@@ -1182,10 +1288,20 @@ func (s *ElectrumServer) handleUTXOActivity() {
 				cb = append(cb, connAndBytes{conn, bytes})
 
 			}
+			s.subMtx.RUnlock()
 
-			s.writeChan <- cb
+			s.enqueueWrite(cb)
 		}
 	}
+}
+
+// ListenAddrs returns the bound TCP addresses of the server's listeners.
+func (s *ElectrumServer) ListenAddrs() []string {
+	addrs := make([]string, 0, len(s.cfg.Listeners))
+	for _, l := range s.cfg.Listeners {
+		addrs = append(addrs, l.Addr().String())
+	}
+	return addrs
 }
 
 func (s *ElectrumServer) Start() {
@@ -1197,12 +1313,11 @@ func (s *ElectrumServer) Start() {
 
 	for i, listener := range s.cfg.Listeners {
 		s.wg.Add(1)
+		isTLS := i < len(s.cfg.ListenerTLS) && s.cfg.ListenerTLS[i]
 		log.Infof("Electrum server listening on %s. ssl %v",
-			listener.Addr().String(), s.cfg.ListenerTLS[i])
+			listener.Addr().String(), isTLS)
 
-		go func(l net.Listener) {
-			go s.listen(l)
-		}(listener)
+		go s.listen(listener)
 	}
 
 	s.cfg.WatchOnlyWallet.ScriptHashSubscribe(s.scriptHashChan)
@@ -1221,6 +1336,12 @@ func (s *ElectrumServer) Stop() {
 			log.Errorf("Problem shutting down electrum server: %v", err)
 		}
 	}
+
+	s.subMtx.Lock()
+	for conn := range s.activeConns {
+		_ = conn.Close()
+	}
+	s.subMtx.Unlock()
 
 	close(s.quit)
 	s.wg.Wait()
@@ -1262,14 +1383,17 @@ func New(config *Config) (*ElectrumServer, error) {
 	s := ElectrumServer{
 		cfg:                   *config,
 		quit:                  make(chan int),
-		writeChan:             make(chan []connAndBytes, 1),
+		writeChan:             make(chan []connAndBytes, 16),
+		activeConns:           make(map[net.Conn]struct{}),
 		headersSubscribers:    make(map[net.Conn]struct{}),
 		scriptHashSubscribers: make(map[net.Conn]map[chainhash.Hash]struct{}),
 		utxoDataChan:          make(chan interface{}, 1),
-		scriptHashChan:        make(chan interface{}, 1),
+		scriptHashChan:        make(chan interface{}, 16),
 	}
 
-	s.cfg.BlockChain.Subscribe(s.handleBlockChainNotification)
+	if s.cfg.BlockChain != nil {
+		s.cfg.BlockChain.Subscribe(s.handleBlockChainNotification)
+	}
 
 	go s.writeToClient()
 	go s.handleUTXOActivity()

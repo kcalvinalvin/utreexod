@@ -555,6 +555,9 @@ type WatchOnlyWalletManager struct {
 
 // Getbalance totals up the balance in the utxos it's keeping track of.
 func (wm *WatchOnlyWalletManager) Getbalance() int64 {
+	wm.walletLock.RLock()
+	defer wm.walletLock.RUnlock()
+
 	totalAmount := int64(0)
 	for _, out := range wm.wallet.RelevantUtxos {
 		totalAmount += out.LeafData.Amount
@@ -566,6 +569,9 @@ func (wm *WatchOnlyWalletManager) Getbalance() int64 {
 // GetScriptHashBalance returns the balance of the wanted hash for the utxos this
 // wallet is tracking.
 func (wm *WatchOnlyWalletManager) GetScriptHashBalance(wantHash chainhash.Hash) int64 {
+	wm.walletLock.RLock()
+	defer wm.walletLock.RUnlock()
+
 	totalAmount := int64(0)
 	for _, out := range wm.wallet.RelevantUtxos {
 		gotHash := sha256.Sum256(out.LeafData.PkScript)
@@ -579,14 +585,21 @@ func (wm *WatchOnlyWalletManager) GetScriptHashBalance(wantHash chainhash.Hash) 
 
 // GetScriptHash returns a hash of all the utxos that the wantHash address controls.
 func (wm *WatchOnlyWalletManager) GetScriptHash(wantHash chainhash.Hash) []byte {
-	txDatas := wm.GetHistory(wantHash)
+	wm.walletLock.RLock()
+	defer wm.walletLock.RUnlock()
+
+	return wm.getScriptHashLocked(wantHash)
+}
+
+func (wm *WatchOnlyWalletManager) getScriptHashLocked(wantHash chainhash.Hash) []byte {
+	txDatas := wm.getHistoryLocked(wantHash)
 
 	str := ""
 	for _, txData := range txDatas {
 		str += fmt.Sprintf("%s:%d:", txData.Hash.String(), int(txData.Height))
 	}
 
-	mempoolDatas := wm.GetMempool(wantHash)
+	mempoolDatas := wm.getMempoolLocked(wantHash)
 
 	for _, mempoolData := range mempoolDatas {
 		str += fmt.Sprintf("%s:%d:", mempoolData.Hash.String(), mempoolData.Height)
@@ -604,6 +617,9 @@ func (wm *WatchOnlyWalletManager) GetScriptHash(wantHash chainhash.Hash) []byte 
 // GetUnspent returns the tx data of the unspent txs that this watch only wallet
 // is keeping track of.
 func (wm *WatchOnlyWalletManager) GetUnspent(wantHash chainhash.Hash) []LeafDataExtras {
+	wm.walletLock.RLock()
+	defer wm.walletLock.RUnlock()
+
 	unspents := []LeafDataExtras{}
 
 	for _, txData := range wm.wallet.RelevantUtxos {
@@ -659,9 +675,18 @@ type TxData struct {
 // GetHistory returns all the txs that this watch only wallet is keeping track of
 // for the given want hash.
 func (wm *WatchOnlyWalletManager) GetHistory(wantHash chainhash.Hash) []TxData {
+	wm.walletLock.RLock()
+	defer wm.walletLock.RUnlock()
+
+	return wm.getHistoryLocked(wantHash)
+}
+
+func (wm *WatchOnlyWalletManager) getHistoryLocked(wantHash chainhash.Hash) []TxData {
 	ret := []TxData{}
+	seen := make(map[chainhash.Hash]struct{})
 
 	for txHash, txData := range wm.wallet.RelevantTxs {
+		matched := false
 		for _, txIn := range txData.Tx.TxIn {
 			stxoData, found := wm.wallet.RelevantStxos[txIn.PreviousOutPoint]
 			if !found {
@@ -669,22 +694,29 @@ func (wm *WatchOnlyWalletManager) GetHistory(wantHash chainhash.Hash) []TxData {
 			}
 			gotHash := sha256.Sum256(stxoData.LeafData.PkScript)
 			if gotHash == wantHash {
-				ret = append(ret, TxData{
-					Hash:       txHash,
-					Height:     int32(txData.BlockHeight),
-					BlockIndex: txData.BlockIndex},
-				)
+				matched = true
+				break
 			}
 		}
 
-		for _, txo := range txData.Tx.TxOut {
-			gotHash := sha256.Sum256(txo.PkScript)
-			if gotHash == wantHash {
+		if !matched {
+			for _, txo := range txData.Tx.TxOut {
+				gotHash := sha256.Sum256(txo.PkScript)
+				if gotHash == wantHash {
+					matched = true
+					break
+				}
+			}
+		}
+
+		if matched {
+			if _, ok := seen[txHash]; !ok {
+				seen[txHash] = struct{}{}
 				ret = append(ret, TxData{
 					Hash:       txHash,
 					Height:     int32(txData.BlockHeight),
-					BlockIndex: txData.BlockIndex},
-				)
+					BlockIndex: txData.BlockIndex,
+				})
 			}
 		}
 	}
@@ -704,6 +736,13 @@ func (wm *WatchOnlyWalletManager) GetHistory(wantHash chainhash.Hash) []TxData {
 
 // GetMempool returns all the mempool txs that is relevant to the given want hash.
 func (wm *WatchOnlyWalletManager) GetMempool(wantHash chainhash.Hash) []TxData {
+	wm.walletLock.RLock()
+	defer wm.walletLock.RUnlock()
+
+	return wm.getMempoolLocked(wantHash)
+}
+
+func (wm *WatchOnlyWalletManager) getMempoolLocked(wantHash chainhash.Hash) []TxData {
 	ret := []TxData{}
 
 	for _, tx := range wm.wallet.RelevantMempoolTxs {
@@ -756,6 +795,7 @@ func (wm *WatchOnlyWalletManager) GetMempool(wantHash chainhash.Hash) []TxData {
 					Height:             height,
 					Fee:                tx.Tx.Fee,
 					Idx:                outIdx,
+					Amount:             out.Value,
 					AllInputsConfirmed: tx.Confirmed,
 				})
 			}
@@ -768,6 +808,9 @@ func (wm *WatchOnlyWalletManager) GetMempool(wantHash chainhash.Hash) []TxData {
 // GetMempoolBalance returns the summed balance of all the unconfirmed txos relevant
 // to the given want hash.
 func (wm *WatchOnlyWalletManager) GetMempoolBalance(wantHash chainhash.Hash) int64 {
+	wm.walletLock.RLock()
+	defer wm.walletLock.RUnlock()
+
 	var balance int64
 	for _, tx := range wm.wallet.RelevantMempoolTxs {
 		for _, out := range tx.Tx.Tx.MsgTx().TxOut {
@@ -786,6 +829,8 @@ func (wm *WatchOnlyWalletManager) GetMempoolBalance(wantHash chainhash.Hash) int
 // slice of merkle nodes.
 func (wm *WatchOnlyWalletManager) GetTXIDFromBlockPos(blockHeight, posInBlock int,
 	getMerkleProof bool) (chainhash.Hash, []*chainhash.Hash) {
+	wm.walletLock.RLock()
+	defer wm.walletLock.RUnlock()
 
 	for hash, tx := range wm.wallet.RelevantTxs {
 		if tx.BlockHeight == blockHeight && posInBlock == tx.BlockIndex {
@@ -798,6 +843,9 @@ func (wm *WatchOnlyWalletManager) GetTXIDFromBlockPos(blockHeight, posInBlock in
 
 // GetMerkle returns the merkle proof, block height, and the position of the tx in the block.
 func (wm *WatchOnlyWalletManager) GetMerkle(txHash chainhash.Hash) ([]*chainhash.Hash, int, int) {
+	wm.walletLock.RLock()
+	defer wm.walletLock.RUnlock()
+
 	txData, found := wm.wallet.RelevantTxs[txHash]
 	if !found {
 		return nil, 0, 0
@@ -809,6 +857,9 @@ func (wm *WatchOnlyWalletManager) GetMerkle(txHash chainhash.Hash) ([]*chainhash
 // Get tx returns the tx for the given tx hash. Returns nil if the watch only wallet
 // does not have it.
 func (wm *WatchOnlyWalletManager) GetTx(txHash chainhash.Hash) *wire.MsgTx {
+	wm.walletLock.RLock()
+	defer wm.walletLock.RUnlock()
+
 	tx, found := wm.wallet.RelevantTxs[txHash]
 	if found {
 		return tx.Tx
@@ -824,6 +875,8 @@ func (wm *WatchOnlyWalletManager) GetTx(txHash chainhash.Hash) *wire.MsgTx {
 
 // ProveTx generates a udata that will prove the given tx to another utreexo node.
 func (wm *WatchOnlyWalletManager) ProveTx(tx *btcutil.Tx) (*bip183.UData, error) {
+	wm.walletLock.RLock()
+	defer wm.walletLock.RUnlock()
 	targetsToProve := []uint64{}
 	leaves := []bip182.LeafData{}
 	leafHashes := []utreexo.Hash{}
@@ -1120,20 +1173,26 @@ func (wm *WatchOnlyWalletManager) filterBlockForUndo(block *utreexoblock.Block) 
 // ScriptHashSubscribe will add the given channel to be sent a status update whenever
 // a new event has happened in the watch only wallet.
 func (wm *WatchOnlyWalletManager) ScriptHashSubscribe(receiveChan chan interface{}) {
+	wm.walletLock.Lock()
+	defer wm.walletLock.Unlock()
 	wm.scriptHashSubscribers = append(wm.scriptHashSubscribers, receiveChan)
 }
 
 // notifyNewScripts notifies every channel that's subscribed new scripthash updates with
-// the new adds and the new spends.
+// the new adds and the new spends. Must be called with wm.walletLock held.
 func (wm *WatchOnlyWalletManager) notifyNewScripts(updates [][]byte) {
 	for _, updated := range updates {
 		scriptHash := sha256.Sum256(updated)
-		statusHash := wm.GetScriptHash(scriptHash)
+		statusHash := wm.getScriptHashLocked(scriptHash)
 
+		update := StatusUpdate{
+			ScriptHash: scriptHash,
+			Status:     statusHash,
+		}
 		for _, subscriber := range wm.scriptHashSubscribers {
-			subscriber <- StatusUpdate{
-				ScriptHash: scriptHash,
-				Status:     statusHash,
+			select {
+			case subscriber <- update:
+			default:
 			}
 		}
 	}
@@ -1328,6 +1387,9 @@ type StatusUpdate struct {
 // is provided so that the main utreexod server can notify the watch only wallet that there
 // are new txns verified and in the mempool.
 func (m *WatchOnlyWalletManager) NotifyNewTransactions(txns []*mempool.TxDesc) {
+	m.walletLock.Lock()
+	defer m.walletLock.Unlock()
+
 	updates := [][]byte{}
 
 	for _, tx := range txns {
@@ -1458,7 +1520,42 @@ func (m *WatchOnlyWalletManager) deriveNextExKey(xKey *hdkeychain.ExtendedKey, i
 	return key, nil
 }
 
-// writeToDisk writes the entire wallet state to disk in json.
+// writeFileAtomic writes data to a temporary file in the same directory, syncs
+// it, closes the descriptor, and atomically renames it into place.
+func writeFileAtomic(targetPath string, data []byte) error {
+	dir := filepath.Dir(targetPath)
+	tmpFile, err := os.CreateTemp(dir, ".watchonly-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmpFile.Name()
+	success := false
+	defer func() {
+		if !success {
+			_ = os.Remove(tmpName)
+		}
+	}()
+
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpName, targetPath); err != nil {
+		return err
+	}
+	success = true
+	return nil
+}
+
+// writeToDisk writes the entire wallet state to disk in json. Must be called
+// with m.walletLock held.
 func (m *WatchOnlyWalletManager) writeToDisk() error {
 	walletBytes, err := json.Marshal(&m.wallet)
 	if err != nil {
@@ -1471,36 +1568,17 @@ func (m *WatchOnlyWalletManager) writeToDisk() error {
 	}
 
 	basePath := filepath.Join(m.config.DataDir, defaultWalletPath)
-	if _, err := os.Stat(basePath); err != nil {
-		os.MkdirAll(basePath, os.ModePerm)
+	if err := os.MkdirAll(basePath, 0700); err != nil {
+		return fmt.Errorf("Cannot create watch only wallet dir. Error: %v", err)
 	}
+
 	walletConfigName := filepath.Join(basePath, defaultWalletConfigName)
-	configFile, err := os.OpenFile(walletConfigName, os.O_RDWR|os.O_CREATE, 0666)
-	if err != nil {
-		return fmt.Errorf("Cannot open file to write watch only wallet. Error: %v", err)
+	if err := writeFileAtomic(walletConfigName, configBytes); err != nil {
+		return fmt.Errorf("Failed to write to the watch only wallet config. Error: %v", err)
 	}
+
 	walletName := filepath.Join(basePath, defaultWalletName)
-	walletFile, err := os.OpenFile(walletName, os.O_RDWR|os.O_CREATE, 0666)
-	if err != nil {
-		return fmt.Errorf("Cannot open file to write watch only wallet. Error: %v", err)
-	}
-
-	err = configFile.Truncate(0)
-	if err != nil {
-		return fmt.Errorf("Failed to write to the watch only wallet. Error: %v", err)
-	}
-	err = walletFile.Truncate(0)
-	if err != nil {
-		return fmt.Errorf("Failed to write to the watch only wallet. Error: %v", err)
-	}
-
-	_, err = configFile.WriteAt(configBytes, 0)
-	if err != nil {
-		return fmt.Errorf("Failed to write to the watch only wallet. Error: %v", err)
-	}
-
-	_, err = walletFile.WriteAt(walletBytes, 0)
-	if err != nil {
+	if err := writeFileAtomic(walletName, walletBytes); err != nil {
 		return fmt.Errorf("Failed to write to the watch only wallet. Error: %v", err)
 	}
 
@@ -1584,6 +1662,9 @@ func (wm *WatchOnlyWalletManager) nextAddress(xkey *hdkeychain.ExtendedKey, isCh
 
 // RegisterExtendedPubkey registers an extended pubkey for the watch only wallet to keep track of.
 func (wm *WatchOnlyWalletManager) RegisterExtendedPubkey(extendedKey string, hdVersion *HDVersion) error {
+	wm.walletLock.Lock()
+	defer wm.walletLock.Unlock()
+
 	xkey, err := hdkeychain.NewKeyFromString(extendedKey)
 	if err != nil {
 		return fmt.Errorf("Failed to parse the passed in key. Error: %v", err)
@@ -1631,6 +1712,12 @@ func (wm *WatchOnlyWalletManager) RegisterExtendedPubkey(extendedKey string, hdV
 		}
 	}
 
+	if wm.config != nil && wm.config.DataDir != "" {
+		if err := wm.writeToDisk(); err != nil {
+			return err
+		}
+	}
+
 	log.Infof("Registered extended pubkey: %s:%s", xkey.String(), version.String())
 
 	return nil
@@ -1638,6 +1725,9 @@ func (wm *WatchOnlyWalletManager) RegisterExtendedPubkey(extendedKey string, hdV
 
 // RegisterAddress registers an address for the watch only wallet to keep track of.
 func (wm *WatchOnlyWalletManager) RegisterAddress(address string) error {
+	wm.walletLock.Lock()
+	defer wm.walletLock.Unlock()
+
 	addr, err := btcutil.DecodeAddress(address, wm.config.ChainParams)
 	if err != nil {
 		return fmt.Errorf("Failed to parse the passed in address %s. Error: %v", address, err)
@@ -1647,6 +1737,11 @@ func (wm *WatchOnlyWalletManager) RegisterAddress(address string) error {
 	if !exists {
 		log.Infof("Registered address: %s", addr.String())
 		wm.walletConfig.Addresses[addr.String()] = struct{}{}
+		if wm.config != nil && wm.config.DataDir != "" {
+			if err := wm.writeToDisk(); err != nil {
+				return err
+			}
+		}
 	} else {
 		log.Infof("Address: %s is already registered", addr.String())
 	}
@@ -1685,7 +1780,9 @@ func (m *WatchOnlyWalletManager) Stop() {
 
 	m.wg.Wait()
 
+	m.walletLock.Lock()
 	err := m.writeToDisk()
+	m.walletLock.Unlock()
 	if err != nil {
 		log.Criticalf("Cannot write the wallet state. Error: %v", err)
 		return

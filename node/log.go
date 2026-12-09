@@ -3,12 +3,14 @@
 // Use of this source code is governed by an ISC
 // license that can be found in the LICENSE file.
 
-package main
+package node
 
 import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 
 	"github.com/utreexo/utreexod/addrmgr"
 	"github.com/utreexo/utreexod/bdkwallet"
@@ -30,13 +32,59 @@ import (
 	"github.com/jrick/logrotate/rotator"
 )
 
-// logWriter implements an io.Writer that outputs to both standard output and
-// the write-end pipe of an initialized log rotator.
+const maxRecentLogLines = 500
+
+var (
+	logMu          sync.RWMutex
+	logSink        func(string)
+	recentLogLines []string
+)
+
+// SetLogSink installs an optional callback invoked for every formatted log line.
+func SetLogSink(fn func(string)) {
+	logMu.Lock()
+	logSink = fn
+	logMu.Unlock()
+}
+
+// RecentLogs returns up to the last limit log lines captured in memory.
+func RecentLogs(limit int) []string {
+	logMu.RLock()
+	defer logMu.RUnlock()
+	if limit <= 0 || limit > len(recentLogLines) {
+		limit = len(recentLogLines)
+	}
+	out := make([]string, limit)
+	copy(out, recentLogLines[len(recentLogLines)-limit:])
+	return out
+}
+
+// logWriter implements an io.Writer that outputs to standard output, an
+// optional initialized log rotator, an in-memory ring buffer, and an optional
+// embedded log sink callback.
 type logWriter struct{}
 
 func (logWriter) Write(p []byte) (n int, err error) {
 	os.Stdout.Write(p)
-	logRotator.Write(p)
+
+	logMu.Lock()
+	rot := logRotator
+	sink := logSink
+	line := strings.TrimRight(string(p), "\r\n")
+	if line != "" {
+		recentLogLines = append(recentLogLines, line)
+		if len(recentLogLines) > maxRecentLogLines {
+			recentLogLines = recentLogLines[len(recentLogLines)-maxRecentLogLines:]
+		}
+	}
+	logMu.Unlock()
+
+	if rot != nil {
+		rot.Write(p)
+	}
+	if sink != nil && line != "" {
+		sink(line)
+	}
 	return len(p), nil
 }
 
@@ -121,23 +169,42 @@ var subsystemLoggers = map[string]btclog.Logger{
 	"BDKW": bdkwLog,
 }
 
+// initLogRotatorErr initializes the logging rotator and returns any error
+// instead of exiting the process.
+func initLogRotatorErr(logFile string) error {
+	logDir, _ := filepath.Split(logFile)
+	if err := os.MkdirAll(logDir, 0700); err != nil {
+		return fmt.Errorf("failed to create log directory: %w", err)
+	}
+	r, err := rotator.New(logFile, 10*1024, false, 0)
+	if err != nil {
+		return fmt.Errorf("failed to create file rotator: %w", err)
+	}
+
+	logMu.Lock()
+	logRotator = r
+	logMu.Unlock()
+	return nil
+}
+
+func closeLogRotator() {
+	logMu.Lock()
+	r := logRotator
+	logRotator = nil
+	logMu.Unlock()
+	if r != nil {
+		_ = r.Close()
+	}
+}
+
 // initLogRotator initializes the logging rotater to write logs to logFile and
 // create roll files in the same directory.  It must be called before the
 // package-global log rotater variables are used.
 func initLogRotator(logFile string) {
-	logDir, _ := filepath.Split(logFile)
-	err := os.MkdirAll(logDir, 0700)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to create log directory: %v\n", err)
+	if err := initLogRotatorErr(logFile); err != nil {
+		fmt.Fprintf(os.Stderr, "%v\n", err)
 		os.Exit(1)
 	}
-	r, err := rotator.New(logFile, 10*1024, false, 0)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "failed to create file rotator: %v\n", err)
-		os.Exit(1)
-	}
-
-	logRotator = r
 }
 
 // setLogLevel sets the logging level for provided subsystem.  Invalid

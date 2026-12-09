@@ -7,6 +7,7 @@ package netsync
 import (
 	"bytes"
 	"crypto/sha256"
+	"fmt"
 	"math/rand"
 	"net"
 	"os"
@@ -27,6 +28,34 @@ import (
 	"github.com/utreexo/utreexod/utreexoblock"
 	"github.com/utreexo/utreexod/utreexoparams"
 )
+
+// fatalHandlerMu protects fatalHandler.
+var (
+	fatalHandlerMu sync.RWMutex
+	fatalHandler   = func(reason string) {
+		os.Exit(1)
+	}
+)
+
+// SetFatalHandler overrides the action taken when netsync detects a fatal
+// checkpoint mismatch (defaulting to os.Exit(1)). Embedded consumers can use
+// this to trigger a graceful shutdown and surface the error to the UI.
+func SetFatalHandler(fn func(reason string)) {
+	fatalHandlerMu.Lock()
+	defer fatalHandlerMu.Unlock()
+	if fn == nil {
+		fatalHandler = func(string) { os.Exit(1) }
+		return
+	}
+	fatalHandler = fn
+}
+
+func handleFatal(reason string) {
+	fatalHandlerMu.RLock()
+	fn := fatalHandler
+	fatalHandlerMu.RUnlock()
+	fn(reason)
+}
 
 const (
 	// minInFlightBlocks is the minimum number of blocks that should be
@@ -962,12 +991,14 @@ func (sm *SyncManager) handleBlockMsg(bmsg *blockMsg) {
 	if sm.committedTTLAcc != nil &&
 		bmsg.block.Height() == int32(sm.committedTTLAcc.NumLeaves-1) {
 		if !sm.chain.IsAggZero() {
-			log.Warnf("The swiftsync aggregator is non-zero at swiftsync checkpoint at block %v(%v). "+
+			reason := fmt.Sprintf("The swiftsync aggregator is non-zero at swiftsync checkpoint at block %v(%v). "+
 				"The binary is likely corrupted and the user should not trust this "+
 				"software as genuine and there may be attempts to steal funds. The user "+
 				"should delete the datadir and the binary from their computer.",
 				bmsg.block.Hash(), bmsg.block.Height())
-			os.Exit(1)
+			log.Warnf("%s", reason)
+			handleFatal(reason)
+			return
 		}
 
 		log.Infof("Verified swiftsync checkpoint block at %v(%v)", bmsg.block.Hash(), bmsg.block.Height())
@@ -1262,12 +1293,14 @@ func (sm *SyncManager) handleHeadersMsg(hmsg *headersMsg) {
 	if sm.headersBuildMode && bestHeight >= sm.chain.AssumeUtreexoHeight() {
 		assumeUtreexoHash := sm.chain.AssumeUtreexoHash()
 		if !bestHash.IsEqual(&assumeUtreexoHash) {
-			log.Warnf("The node had hash %v hardcoded in but the valid proof-of-work "+
+			reason := fmt.Sprintf("The node had hash %v hardcoded in but the valid proof-of-work "+
 				"chain has the hash %v at height %v. The user should not trust this "+
 				"software as genuine and there may be attempts to steal funds. The user "+
 				"should delete the datadir", sm.chain.AssumeUtreexoHash().String(),
 				bestHash.String(), bestHeight)
-			os.Exit(1)
+			log.Warnf("%s", reason)
+			handleFatal(reason)
+			return
 		}
 
 		// We're done downloading headers up to the assumed utreexo point.

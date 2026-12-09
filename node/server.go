@@ -3,7 +3,7 @@
 // Use of this source code is governed by an ISC
 // license that can be found in the LICENSE file.
 
-package main
+package node
 
 import (
 	"bytes"
@@ -3783,9 +3783,7 @@ func newServer(listenAddrs, agentBlacklist, agentWhitelist []string,
 				switch chainParams.Net {
 				case chaincfg.MainNetParams.Net:
 					hdType = wallet.HDVersionMainNetBIP0044
-				case chaincfg.SigNetParams.Net:
-					hdType = wallet.HDVersionTestNetBIP0044
-				case chaincfg.RegressionNetParams.Net:
+				case chaincfg.TestNet3Params.Net, chaincfg.SigNetParams.Net, chaincfg.RegressionNetParams.Net:
 					hdType = wallet.HDVersionTestNetBIP0044
 				case chaincfg.SimNetParams.Net:
 					hdType = wallet.HDVersionSimNetBIP0044
@@ -3794,22 +3792,14 @@ func newServer(listenAddrs, agentBlacklist, agentWhitelist []string,
 				switch chainParams.Net {
 				case chaincfg.MainNetParams.Net:
 					hdType = wallet.HDVersionMainNetBIP0084
-				case chaincfg.SigNetParams.Net:
-					hdType = wallet.HDVersionTestNetBIP0084
-				case chaincfg.RegressionNetParams.Net:
-					hdType = wallet.HDVersionTestNetBIP0084
-				case chaincfg.SimNetParams.Net:
+				case chaincfg.TestNet3Params.Net, chaincfg.SigNetParams.Net, chaincfg.RegressionNetParams.Net, chaincfg.SimNetParams.Net:
 					hdType = wallet.HDVersionTestNetBIP0084
 				}
 			case "p2sh":
 				switch chainParams.Net {
 				case chaincfg.MainNetParams.Net:
 					hdType = wallet.HDVersionMainNetBIP0049
-				case chaincfg.SigNetParams.Net:
-					hdType = wallet.HDVersionTestNetBIP0049
-				case chaincfg.RegressionNetParams.Net:
-					hdType = wallet.HDVersionTestNetBIP0049
-				case chaincfg.SimNetParams.Net:
+				case chaincfg.TestNet3Params.Net, chaincfg.SigNetParams.Net, chaincfg.RegressionNetParams.Net, chaincfg.SimNetParams.Net:
 					hdType = wallet.HDVersionTestNetBIP0049
 				}
 			}
@@ -3894,15 +3884,11 @@ func newServer(listenAddrs, agentBlacklist, agentWhitelist []string,
 			return nil, err
 		}
 
-		var listenerTLS []bool
+		listenerTLS := make([]bool, len(listener))
 		if !cfg.DisableTLS {
 			tlsListener, err := setupListeners(cfg.TLSElectrumListeners, true)
 			if err != nil {
 				return nil, err
-			}
-			listenerTLS = make([]bool, len(listener))
-			for i := range listener {
-				listenerTLS[i] = false
 			}
 			for i := 0; i < len(tlsListener); i++ {
 				listenerTLS = append(listenerTLS, true)
